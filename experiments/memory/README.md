@@ -1,12 +1,19 @@
 # Memory search and secret filter: first test
 
+> **Correction, 2026-12-23: two of the three checks below do not pass.** Do not use this filter to decide what is safe to save.
+> - **Secret filter: fails.** The 0 of 40 came from very short texts. The 6 hardest of those secrets were then each hidden in 4 notes of normal length (770 to 1,490 characters). With both checks on, 6 of 24 were saved whole and 8 of 24 in part.
+> - **Search time at 1,950 files: fails.** Three repeats had a slowest search of 57 to 58 ms. The mark is under 50 ms.
+> - **Right file in first place: holds.** The repeat also gave 18 of 20.
+>
+> The repeats used the same code, the same models and the same kind of cloud machine. The numbers further down are the first results, unchanged.
+
 2026-12-22, cloud machine (4 CPU cores, no GPU). Every number is measured there, not on a home PC. All notes and secrets are made up.
 
-| Check | Pass mark | Result on text the program had never seen | Pass? |
+| Check | Pass mark | First result, on text the program had never seen | Pass, after the repeats? |
 |---|---|---|---|
 | Right file in first place | 18 of 20 | 18 of 20 | yes, with nothing to spare |
-| Search time | under 50 ms | 39 files: middle 12.6, slowest 21.0. 1,950 files: middle 28.5, slowest 48.7 | yes, close at 1,950 files |
-| Planted secrets saved | 0 | newest version, set D: patterns alone 6 of 40, patterns plus a small local model **0 of 40** | yes with both checks, on one set of 40 |
+| Search time | under 50 ms | 39 files: middle 12.6, slowest 21.0. 1,950 files: middle 28.5, slowest 48.7 | **no**, 57 to 58 ms at 1,950 files in three repeats |
+| Planted secrets saved | 0 | newest version, set D: patterns alone 6 of 40, patterns plus a small local model **0 of 40** | **no**, it leaks in notes of normal length |
 
 ## How it was kept fair
 - Set A (written first, used for tuning): 25 files, 20 questions, 31 secrets, 30 harmless lines.
@@ -42,8 +49,8 @@ EmbeddingGemma used about 750 MB of RAM here and has Google's own Gemma licence.
 - Got past version 2: a UK, an Indian and a Brazilian ID number, a bike lock code, a German password sentence, an AWS key ID, a `redis-cli -a` password.
 - Got past version 3, all caught by the model: a wifi and a Netflix password told in a sentence, a Spanish password sentence, a password on its own line, a UK ID number, a made-up IBAN with a wrong check digit.
 - Got past both layers, on set C only: the AWS key ID and the `redis-cli` password.
-- Version 3 fixes every leak from B and C, so it passes 111 of 111 on sets A, B and C, yet 6 of 40 still got past it on set D. Adding patterns does not close the gap; the second check does.
-- 0 of 40 does not mean never. The true rate could still be up to about 7% (95% range). Version 3 was left unchanged after set D, so that result stands for this code.
+- Version 3 fixes every leak from B and C, so it passes 111 of 111 on sets A, B and C, yet 6 of 40 still got past it on set D. Adding patterns does not close the gap. The second check closed it for these short texts, but not in notes of normal length.
+- 0 of 40 did not mean never: see the correction at the top. Version 3 was left unchanged after set D.
 - Cost of both checks: 6 of 40 harmless lines on set D were changed, such as `changeme`, a parcel number and a `user_id`. The app should let the owner undo a removal.
 - Second check: Qwen3-4B Q4_K_M, about 4 s per note with 4 at once on this CPU. On its own on set A it missed 3 of 31, but different ones from the patterns, which is why two layers help. Its prompt was fixed before it saw B, C or D.
 - Existing Rust scanner `secrets_scanner` 0.2.3: removed 14 of 40 on B, 14 on C and 12 on D. It is made for keys in code (12 of 14 on C), not for cards, IDs or sentences.
