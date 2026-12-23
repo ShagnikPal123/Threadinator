@@ -31,6 +31,8 @@ pub struct Header {
     pub window: u64,
     pub params: u64,
     pub tensors: u64,
+    /// Some layers use another kind of memory than the rest, so the chat takes less room.
+    pub mixed: bool,
     /// Made to compare texts, not to write them.
     pub compares: bool,
     pub has_chat_template: bool,
@@ -203,6 +205,9 @@ fn parse_inner(inner: impl Read) -> io::Result<Header> {
                     "attention.key_length" => h.key_length = v,
                     "attention.value_length" => h.value_length = v,
                     "attention.sliding_window" => h.window = v,
+                    "full_attention_interval" | "ssm.conv_kernel" | "shortconv.l_cache" => {
+                        h.mixed = true
+                    }
                     "pooling_type" => h.compares = v > 0,
                     "expert_count" => h.experts = v,
                     "expert_used_count" => h.experts_used = v,

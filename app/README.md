@@ -32,6 +32,9 @@ The engine tests show as "ignored" there, because they need a real engine and sm
 
 - The engine listens on 127.0.0.1 only, on a free port, with a new key at each start. The key is passed in the environment, not on the command line.
 - The dial decides how much graphics memory stays free. The engine puts the rest of the model in RAM.
+- The dial also limits RAM: a share of what is free right now, up to a fixed amount. What other programs use is never counted as free.
+- If a model does not fit, the app first reads in smaller steps (saves about 0.4 GB) and then halves the chat length, down to 8,192 tokens. The label says so.
+- Sizes come from llama.cpp, plus 0.15 GB that the engine needs for itself. Tested with real memory limits on Linux with four small models: exactly at the reported size, one wrote 0.6 instead of 12 tokens/s; with 0.12 GB more, all four ran at full speed.
 - Unloading, closing the window or stopping a load ends the engine, so its memory comes back.
 - Chats are kept in memory only and are gone when the window closes. The two folders and the programs you choose are saved in the app's settings file.
 - Model names, file names and answers are always shown as plain text, never run as part of the page.

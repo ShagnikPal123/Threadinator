@@ -28,6 +28,8 @@ pub struct Settings {
     pub engine_dir: PathBuf,
     pub model: PathBuf,
     pub context: u64,
+    /// Tokens read at once. None leaves it to the engine. Fewer need less memory.
+    pub step: Option<u64>,
     /// Bytes of graphics memory to leave free. The engine puts the rest of the model in RAM.
     pub leave_free: u64,
     /// Bytes of RAM for chats that are not on screen.
@@ -95,6 +97,9 @@ impl Engine {
             .args(["--fit", "on", "--fit-target", &mib(s.leave_free)])
             .args(["--cache-ram", &mib(s.chat_cache)])
             .args(["--threads", &s.threads.max(1).to_string()]);
+        if let Some(step) = s.step {
+            args.args(["-ub", &step.to_string()]);
+        }
         Engine::launch(args, stop)
     }
 

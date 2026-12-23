@@ -51,12 +51,23 @@ pub fn look() -> Pc {
             .as_ref()
             .and_then(|s| s.cpus().first())
             .map_or(String::new(), |c| c.brand().trim().into()),
-        cores: System::physical_core_count().unwrap_or(0),
+        cores: cores(),
         ram: sys.as_ref().map_or(0, |s| s.total_memory()),
         ram_free: sys.as_ref().map_or(0, |s| s.available_memory()),
         gpu,
         other_gpus: gpus.into_iter().map(|g| g.name).collect(),
     }
+}
+
+/// Just the free RAM. Much quicker than `look`. 0 means the system would not say.
+pub fn ram_free() -> u64 {
+    let ram = MemoryRefreshKind::nothing().with_ram();
+    System::new_with_specifics(RefreshKind::nothing().with_memory(ram))
+        .map_or(0, |s| s.available_memory())
+}
+
+pub fn cores() -> usize {
+    System::physical_core_count().unwrap_or(0)
 }
 
 /// On Windows `sysinfo` counts only our own program, so ask the counter for all programs.
