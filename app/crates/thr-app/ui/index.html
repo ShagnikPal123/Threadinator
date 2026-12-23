@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Threadinator</title>
+<link rel="stylesheet" href="style.css">
+<body>
+<nav aria-label="Pages">
+  <p class="brand">Threadinator</p>
+  <button data-page="models" aria-current="page">Models</button>
+  <button data-page="pc">This PC</button>
+</nav>
+<main>
+  <section id="models">
+    <h1>Models on this PC</h1>
+    <p id="summary" role="status">Looking for models...</p>
+    <form id="add">
+      <label for="folder">Look in another folder too</label>
+      <div class="line">
+        <input id="folder" placeholder="For example D:\models" autocomplete="off" spellcheck="false">
+        <button>Look again</button>
+      </div>
+      <p id="problem" role="alert"></p>
+    </form>
+    <ul id="list"></ul>
+    <details id="skipped" hidden><summary></summary><ul></ul></details>
+  </section>
+  <section id="pc" hidden>
+    <h1>This PC</h1>
+    <dl id="facts"></dl>
+    <h2>Where it looks for models</h2>
+    <dl id="places"></dl>
+  </section>
+</main>
+<aside>
+  <fieldset>
+    <legend>How much of this PC may the AI use?</legend>
+    <div id="dial"></div>
+  </fieldset>
+  <p id="limits"></p>
+  <p class="note">Sizes are predicted. Nothing is loaded, moved or changed.</p>
+</aside>
+<script src="app.js"></script>
+</body>
+</html>
