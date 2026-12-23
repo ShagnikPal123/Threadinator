@@ -14,3 +14,4 @@ serde_json = "1"
 tauri = "2"
 thr-check = { path = "../thr-check" }
 thr-engine = { path = "../thr-engine" }
+thr-watch = { path = "../thr-watch" }

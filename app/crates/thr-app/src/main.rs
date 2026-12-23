@@ -2,26 +2,46 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{Manager, RunEvent, State};
 use thr_check::fit::{self, Dial};
 use thr_check::report::{self, Report};
 use thr_check::{models, pc};
 use thr_engine::{Engine, Message, Piece};
+use thr_watch::programs::{Reader, Seen};
+use thr_watch::rule::{self, Call, Choice, Priority, Program, Room};
+use thr_watch::watch::{Verdict, Watch};
 
 /// Our own instructions. Nothing that changes goes in here: a clock at the top would make the
 /// model read the whole chat again every time (measured, see design/spikes/token-reread).
 const PROMPT: &str = include_str!("prompt.md");
 
 /// What the window remembers between starts. No chats.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
     engine: Option<PathBuf>,
     folder: Option<PathBuf>,
+    /// Unload by itself when another program needs the room.
+    make_room: bool,
+    /// Your own choice per program, by file name.
+    programs: BTreeMap<String, Choice>,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Saved {
+            engine: None,
+            folder: None,
+            make_room: true,
+            programs: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -34,6 +54,26 @@ struct App {
     /// One at a time: loading and answering both hold this.
     busy: Mutex<()>,
     stop: AtomicBool,
+    /// True while you wait for a model you chose.
+    loading: AtomicBool,
+    closing: AtomicBool,
+    watch: Mutex<Watch>,
+    /// The model we took out to make room. It comes back by itself.
+    away: Mutex<Option<Away>>,
+    /// Something is working hard, but the model stays.
+    note: Mutex<Option<Verdict>>,
+    /// The programs from the last look.
+    open: Mutex<Vec<Program>>,
+    last_used: Mutex<Option<Instant>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct Away {
+    model: About,
+    /// The program we made room for.
+    key: String,
+    because: String,
+    coming_back: bool,
 }
 
 struct Loaded {
@@ -49,6 +89,32 @@ struct About {
     context: u64,
     /// How much more graphics memory was in use after loading. None when the system does not say.
     vram: Option<u64>,
+    /// Size of the file.
+    bytes: u64,
+}
+
+impl About {
+    /// Nearly all of the model is on the graphics card, so RAM is not our business.
+    fn on_card(&self) -> bool {
+        self.vram.is_some_and(|v| v / 9 >= self.bytes / 10)
+    }
+
+    /// What is free in the places this model uses.
+    fn room(&self, seen: &Seen, card: bool) -> Room {
+        Room {
+            // A card that will not say how full it is counts as full: the other program goes first.
+            vram: (card && self.vram != Some(0)).then(|| seen.vram_free.unwrap_or(0)),
+            ram: (!self.on_card()).then_some(seen.ram_free),
+        }
+    }
+
+    /// Is there enough free to come back without pushing anything out?
+    fn fits_again(&self, seen: &Seen) -> bool {
+        let vram = self.vram.unwrap_or(0);
+        let ram = self.bytes.saturating_sub(vram);
+        let card = vram == 0 || seen.vram_free.is_none_or(|f| f >= vram + rule::VRAM_SPARE);
+        card && (self.on_card() || seen.ram_free >= ram + rule::RAM_SPARE)
+    }
 }
 
 #[derive(Serialize)]
@@ -56,6 +122,20 @@ struct Status {
     engine: Option<PathBuf>,
     folder: Option<PathBuf>,
     loaded: Option<About>,
+    away: Option<Away>,
+    note: Option<Verdict>,
+    make_room: bool,
+}
+
+#[derive(Serialize)]
+struct Row {
+    key: String,
+    name: String,
+    priority: Option<Priority>,
+    /// Percent of the processor and the graphics chip, whichever is higher.
+    load: Option<f32>,
+    vram: u64,
+    choice: Option<Choice>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -142,17 +222,79 @@ fn look(app: State<App>, dial: Dial, folder: Option<PathBuf>) -> Result<Report, 
     ))
 }
 
+/// `typing` means a message is being written, so the chat is not at a pause.
 #[tauri::command(async)]
-fn status(app: State<App>) -> Status {
+fn status(app: State<App>, typing: Option<bool>) -> Status {
+    if typing == Some(true) {
+        *lock(&app.last_used) = Some(Instant::now());
+    }
     let mut loaded = lock(&app.loaded);
     if loaded.as_ref().is_some_and(|l| !l.engine.running()) {
         *loaded = None;
     }
+    let engine = app.engine_dir();
+    let saved = lock(&app.saved).clone(); // one lock at a time, or it would wait for itself
     Status {
-        engine: app.engine_dir(),
-        folder: lock(&app.saved).folder.clone(),
+        engine,
+        folder: saved.folder,
         loaded: loaded.as_ref().map(|l| l.about.clone()),
+        away: lock(&app.away).clone(),
+        note: lock(&app.note).clone(),
+        make_room: saved.make_room,
     }
+}
+
+/// The hardest working programs, and every program you made a choice for.
+#[tauri::command(async)]
+fn programs(app: State<App>) -> Vec<Row> {
+    let choices = lock(&app.saved).programs.clone();
+    let mut open = lock(&app.open).clone();
+    let load = |p: &Program| p.cpu.max(p.gpu);
+    let weight = |p: &Program| load(p) + p.vram as f32 / 1e8;
+    open.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
+    let mut rows: Vec<Row> = Vec::new();
+    for (i, p) in open.iter().enumerate() {
+        let choice = choices.get(&p.key).copied();
+        if choice.is_some() || (i < 8 && weight(p) >= 1.0) {
+            rows.push(Row {
+                key: p.key.clone(),
+                name: p.description.clone(),
+                priority: Some(p.priority()),
+                load: Some(load(p)),
+                vram: p.vram,
+                choice,
+            });
+        }
+    }
+    for (key, choice) in choices {
+        if !rows.iter().any(|r| r.key == key) {
+            rows.push(Row {
+                name: key.clone(),
+                key,
+                priority: None,
+                load: None,
+                vram: 0,
+                choice: Some(choice),
+            });
+        }
+    }
+    rows
+}
+
+/// `None` lets the app decide by itself again.
+#[tauri::command(async)]
+fn choose(app: State<App>, key: String, choice: Option<Choice>) -> Result<(), String> {
+    match choice {
+        Some(c) => lock(&app.saved).programs.insert(key, c),
+        None => lock(&app.saved).programs.remove(&key),
+    };
+    app.save()
+}
+
+#[tauri::command(async)]
+fn make_room(app: State<App>, on: bool) -> Result<(), String> {
+    lock(&app.saved).make_room = on;
+    app.save()
 }
 
 #[tauri::command(async)]
@@ -166,9 +308,21 @@ fn set_engine(app: State<App>, folder: PathBuf) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn load(app: State<App>, path: PathBuf, dial: Dial) -> Result<About, String> {
+    *lock(&app.away) = None;
+    app.loading.store(true, Ordering::Relaxed);
     app.unload();
-    let _one = lock(&app.busy);
+    let one = lock(&app.busy);
+    app.unload(); // one that was coming back by itself may have slipped in
     app.stop.store(false, Ordering::Relaxed);
+    let done = load_now(&app, path, dial);
+    lock(&app.watch).you_loaded(Instant::now());
+    app.loading.store(false, Ordering::Relaxed);
+    drop(one);
+    done
+}
+
+/// The caller holds `busy`.
+fn load_now(app: &App, path: PathBuf, dial: Dial) -> Result<About, String> {
     let engine_dir = app
         .engine_dir()
         .ok_or("Choose the llama.cpp folder first")?;
@@ -207,7 +361,9 @@ fn load(app: State<App>, path: PathBuf, dial: Dial) -> Result<About, String> {
         dial,
         context,
         vram: before.and_then(|b| used_vram()?.checked_sub(b)),
+        bytes: model.bytes,
     };
+    *lock(&app.last_used) = Some(Instant::now());
     *lock(&app.loaded) = Some(Loaded {
         engine: Arc::new(engine),
         about: about.clone(),
@@ -217,6 +373,7 @@ fn load(app: State<App>, path: PathBuf, dial: Dial) -> Result<About, String> {
 
 #[tauri::command(async)]
 fn unload(app: State<App>) {
+    *lock(&app.away) = None; // and it does not come back
     app.unload();
 }
 
@@ -237,12 +394,120 @@ fn send(app: State<App>, messages: Vec<Message>, pieces: Channel<Piece>) -> Resu
         content: PROMPT.trim().into(),
     }];
     all.extend(messages);
-    match engine.chat(&all, &app.stop, |p| {
+    let done = engine.chat(&all, &app.stop, |p| {
         let _ = pieces.send(p); // the window may have closed
-    }) {
+    });
+    *lock(&app.last_used) = Some(Instant::now());
+    match done {
         Ok(()) => Ok(true),
         Err(thr_engine::Error::Stopped) => Ok(false),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A reply that is coming in gets this long to finish. With 5 seconds of watching first, the room is
+/// free within 10.
+const LAST_WORDS: Duration = Duration::from_secs(3);
+/// A chat that has rested this long is at a pause.
+const REST: Duration = Duration::from_secs(60);
+
+/// Looks once a second while a model is in memory or waiting to come back. Otherwise it does nothing.
+fn keep_room(handle: tauri::AppHandle) {
+    let app = handle.state::<App>();
+    let Some(mut reader) = Reader::new() else {
+        return; // the system will not list its programs
+    };
+    let card = pc::look().gpu.is_some();
+    while !app.closing.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_secs(1));
+        let loaded = lock(&app.loaded).as_ref().map(|l| l.about.clone());
+        let away = lock(&app.away).clone();
+        let needed = loaded.is_some() || away.is_some() || app.loading.load(Ordering::Relaxed);
+        if !needed {
+            lock(&app.open).clear();
+            *lock(&app.note) = None;
+            continue;
+        }
+        let seen = reader.look();
+        let room = loaded
+            .as_ref()
+            .map_or(Room::default(), |m| m.room(&seen, card));
+        let choices = lock(&app.saved).programs.clone();
+        let now = Instant::now();
+        let verdict = lock(&app.watch).step(now, &seen, room, |k| choices.get(k).copied());
+        *lock(&app.open) = seen.programs.clone();
+        if !lock(&app.saved).make_room {
+            *lock(&app.note) = None;
+            continue; // an absent model waits until you load it or switch this on again
+        }
+        *lock(&app.note) = verdict.clone().filter(|_| loaded.is_some());
+        let call = verdict.as_ref().map_or(Call::Nothing, |v| v.call);
+        if let (Some(m), Some(v)) = (loaded, verdict) {
+            let rested = lock(&app.last_used).is_none_or(|l| now - l >= REST);
+            if call == Call::Now || (call == Call::Pause && rested) {
+                give_way(&app, m, v);
+            }
+        } else if let Some(a) = away {
+            if a.coming_back && call == Call::Now {
+                app.stop.store(true, Ordering::Relaxed); // something started while it was loading
+            } else if !a.coming_back
+                && call < Call::Pause
+                && lock(&app.watch).quiet(now)
+                && a.model.fits_again(&seen)
+            {
+                let handle = handle.clone();
+                std::thread::spawn(move || come_back(&handle.state::<App>()));
+            }
+        }
+    }
+}
+
+fn give_way(app: &App, model: About, v: Verdict) {
+    let begun = Instant::now();
+    while begun.elapsed() < LAST_WORDS && app.busy.try_lock().is_err() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut loaded = lock(&app.loaded);
+    if loaded.as_ref().is_none_or(|l| l.about.path != model.path) {
+        return; // you unloaded it or chose another one meanwhile
+    }
+    *lock(&app.away) = Some(Away {
+        model,
+        key: v.key,
+        because: v.name,
+        coming_back: false,
+    });
+    *lock(&app.note) = None;
+    lock(&app.watch).we_unloaded(Instant::now());
+    app.stop.store(true, Ordering::Relaxed);
+    if let Some(l) = loaded.take() {
+        l.engine.end();
+    }
+}
+
+fn come_back(app: &App) {
+    let Ok(_one) = app.busy.try_lock() else {
+        return;
+    };
+    let model = match &mut *lock(&app.away) {
+        Some(a) if !a.coming_back => {
+            a.coming_back = true;
+            a.model.clone()
+        }
+        _ => return,
+    };
+    app.stop.store(false, Ordering::Relaxed);
+    let done = load_now(app, model.path, model.dial);
+    let still_wanted = lock(&app.away).is_some() && !app.closing.load(Ordering::Relaxed);
+    if !still_wanted {
+        app.unload(); // you closed the window or changed your mind while it was loading
+    } else if done.is_ok() {
+        *lock(&app.away) = None;
+    } else {
+        if let Some(a) = &mut *lock(&app.away) {
+            a.coming_back = false;
+        }
+        lock(&app.watch).we_unloaded(Instant::now()); // try again later
     }
 }
 
@@ -251,16 +516,19 @@ fn main() {
         .setup(|app| {
             let file = app.path().app_config_dir()?.join("settings.json");
             app.manage(App::open(file));
+            let handle = app.handle().clone();
+            std::thread::spawn(move || keep_room(handle));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            look, status, set_engine, load, unload, stop, send
+            look, status, programs, choose, make_room, set_engine, load, unload, stop, send
         ])
         .build(tauri::generate_context!())
         .expect("the window could not open")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 let app = app.state::<App>();
+                app.closing.store(true, Ordering::Relaxed);
                 app.unload();
                 drop(lock(&app.busy)); // a model that is still loading ends too
             }

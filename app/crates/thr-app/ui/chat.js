@@ -1,10 +1,11 @@
 let messages = []; // what the model is sent: { role, content }
-let loaded = null; // { name, path, dial, context, vram } or null
+let loaded = null; // { name, path, dial, context, vram, bytes } or null
+let away = null; // { model, key, because, coming_back } when we made room for another program
 let working = null; // "loading", "answering" or null
 
 // Shows only what can be used right now.
 function draw() {
-  $("pick").hidden = !!loaded || !$("engine").hidden;
+  $("pick").hidden = !!loaded || !!away || !$("engine").hidden;
   $("now").hidden = !loaded;
   $("write").hidden = !loaded;
   $("new").hidden = !messages.length;
@@ -38,6 +39,7 @@ $("model").onchange = explain;
 async function refresh() {
   const s = await call("status");
   loaded = s.loaded;
+  away = s.away;
   $("engine").hidden = !!s.engine;
   draw();
   return s;
@@ -58,7 +60,8 @@ $("engine").onsubmit = async (e) => {
 
 async function load(path) {
   working = "loading";
-  loaded = null;
+  loaded = away = null;
+  drawRoom({});
   $("trouble").textContent = "";
   $("state").textContent = "Loading. A big model can take a minute or more.";
   draw();
@@ -137,6 +140,7 @@ async function send() {
   try {
     const finished = await call("send", { messages, pieces });
     if (!finished) note = "Stopped. The part above stays in the chat.";
+    if (!finished && (await call("status")).away) note = "Stopped to make room. The part above stays in the chat.";
     $("state").textContent = speed + note;
   } catch (e) {
     $("trouble").textContent = String(e);

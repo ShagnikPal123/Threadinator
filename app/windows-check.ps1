@@ -13,6 +13,12 @@ foreach ($dial in "low", "medium", "high", "max") {
 "`n== our own estimate, without the engine" | Tee-Object $log -Append
 Remove-Item Env:THR_ENGINE -ErrorAction SilentlyContinue
 .\thr-check.exe $folder 2>&1 | Tee-Object $log -Append
+"`n== other programs: what the app sees in 10 seconds" | Tee-Object $log -Append
+.\thr-watch.exe 10 2>&1 | Tee-Object $log -Append
+"`n== graphics memory in use, as the driver counts it" | Tee-Object $log -Append
+if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+    nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv 2>&1 | Tee-Object $log -Append
+}
 "`n== engine: start, chat, stop, chat too long, crash, broken file" | Tee-Object $log -Append
 $env:THR_ENGINE = $Engine
 $env:THR_MODEL = $Model
