@@ -24,9 +24,9 @@ Runs AI models on your own PC. It finds the models you already have, says which 
     cargo test
     cargo build --release --workspace
 
-The engine tests need a real engine and any small model:
+The engine tests show as "ignored" there, because they need a real engine and small models:
 
-    THR_ENGINE=folder THR_MODEL=file.gguf THR_SEARCH_MODEL=embeddinggemma.gguf cargo test -p thr-engine
+    THR_ENGINE=folder THR_MODEL=file.gguf THR_SEARCH_MODEL=embeddinggemma.gguf cargo test -p thr-engine -- --include-ignored
 
 ## How it keeps to its limits
 
