@@ -14,6 +14,8 @@ pub enum Kind {
     Projector,
     /// A small helper that guesses words ahead for one bigger model.
     Drafter,
+    /// Finds texts by meaning. It cannot chat.
+    Search,
     /// Needs a different engine, named here.
     OtherEngine(String),
     /// A word list or an adapter: listed as not runnable.
@@ -46,6 +48,7 @@ impl Model {
             ),
             Kind::Projector => "picture add-on".into(),
             Kind::Drafter => "helper that guesses words ahead (drafter)".into(),
+            Kind::Search => "helper that finds texts by meaning".into(),
             Kind::OtherEngine(e) => format!("needs the {e} engine"),
             Kind::NotRunnable(why) => format!("cannot run: {why}"),
         }
@@ -269,6 +272,8 @@ fn inspect(path: &Path, label: Option<String>, app: &str) -> io::Result<Option<M
         Kind::NotRunnable("adapter".into())
     } else if header.tensors == 0 {
         Kind::NotRunnable("word list only".into())
+    } else if header.compares {
+        Kind::Search
     } else if header.experts > 1 {
         Kind::Moe
     } else {

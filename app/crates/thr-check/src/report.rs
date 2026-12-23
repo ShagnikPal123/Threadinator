@@ -106,6 +106,10 @@ fn row(m: &Model, dial: Dial, pc: &Pc, engine: Option<&Path>) -> Row {
             Kind::Projector | Kind::Drafter => {
                 ("Add-on".into(), "Works with a bigger model".into())
             }
+            Kind::Search => (
+                "Search helper".into(),
+                "Finds texts by meaning. Cannot chat".into(),
+            ),
             Kind::NotRunnable(why) => ("Cannot run".into(), why.clone()),
             _ => ("Cannot run".into(), m.what()),
         },
