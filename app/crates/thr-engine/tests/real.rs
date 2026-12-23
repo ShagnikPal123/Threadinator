@@ -1,6 +1,8 @@
 //! With a real engine and a small model:
 //!   THR_ENGINE=folder THR_MODEL=file.gguf cargo test -p thr-engine
-//! Without those two, only the first test does anything.
+//! Without those two, only the first test does anything. The search test also needs
+//! THR_SEARCH_MODEL=file.gguf, made for EmbeddingGemma 300M.
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use thr_engine::{Engine, Error, Message, Piece, Settings};
@@ -100,4 +102,75 @@ fn a_broken_model_says_why_and_loading_can_be_stopped() {
         panic!("{r:?}")
     };
     assert!(why.contains("magic"), "{why}");
+}
+
+#[test]
+fn answers_one_request_and_names_what_went_wrong() {
+    let Some(s) = settings() else { return };
+    let e = Engine::start(&s, &GO).unwrap();
+    let chat = "/v1/chat/completions";
+    let body = json!({"messages": say("Say hello."), "max_tokens": 8, "temperature": 0});
+    let v = e.ask(chat, &body).unwrap();
+    let text = v["choices"][0]["message"]["content"].as_str().unwrap();
+    assert!(!text.trim().is_empty(), "{v}");
+
+    let long = json!({"messages": say(&"word ".repeat(9000))});
+    assert_eq!(e.ask(chat, &long), Err(Error::ChatTooLong.to_string()));
+    assert!(e.ask("/no/such/path", &body).is_err());
+    // The key must not leave this computer.
+    assert!(
+        e.ask("@example.com/", &body)
+            .unwrap_err()
+            .contains("not a path")
+    );
+
+    // The engine goes away while a question is being answered.
+    let endless =
+        json!({"messages": say("Count from 1 to 500."), "ignore_eos": true, "max_tokens": 3000});
+    std::thread::scope(|t| {
+        let waiting = t.spawn(|| e.ask(chat, &endless));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        e.end();
+        assert_eq!(waiting.join().unwrap(), Err(Error::Ended.to_string()));
+    });
+}
+
+#[test]
+fn a_second_small_engine_compares_meaning() {
+    let (Some(s), Some(model)) = (settings(), std::env::var_os("THR_SEARCH_MODEL")) else {
+        return;
+    };
+    let chat = Engine::start(&s, &GO).unwrap();
+    let search = Engine::start_search(&s.engine_dir, model.as_ref(), 4, &GO).unwrap();
+    // Close to the 2,048 tokens it promises, to see that long notes fit.
+    let long = "The cat sat on the mat. ".repeat(250);
+    let body = json!({"input": [
+        "task: search result | query: which graphics card do I have",
+        "title: none | text: The desktop has an RTX 5070 Ti.",
+        "title: none | text: Bread needs flour, water, salt and yeast.",
+        long,
+    ]});
+    let v = search.ask("/v1/embeddings", &body).unwrap();
+    let row = |i: usize| -> Vec<f64> {
+        let row = v["data"][i]["embedding"].as_array().unwrap();
+        row.iter().map(|x| x.as_f64().unwrap()).collect()
+    };
+    let alike = |a: usize, b: usize| row(a).iter().zip(row(b)).map(|(x, y)| x * y).sum::<f64>();
+    assert_eq!(v["data"].as_array().unwrap().len(), 4);
+    assert!(
+        alike(0, 1) > alike(0, 2) + 0.1,
+        "{} {}",
+        alike(0, 1),
+        alike(0, 2)
+    );
+    assert!(
+        search
+            .ask("/v1/chat/completions", &json!({"messages": say("Hi")}))
+            .is_err()
+    );
+
+    // Both work side by side, and ending one leaves the other alone.
+    chat.chat(&say("Hi"), &GO, |_| {}).unwrap();
+    drop(chat);
+    assert!(search.running() && search.ask("/v1/embeddings", &body).is_ok());
 }

@@ -7,7 +7,7 @@ Runs AI models on your own PC. It finds the models you already have, says which 
 | Folder | What it is |
 |---|---|
 | `crates/thr-check` | First checks: what the PC has, which models are on it, which of them fit |
-| `crates/thr-engine` | Starts one llama.cpp server per model and streams the answers |
+| `crates/thr-engine` | Starts one llama.cpp server per model and streams the answers. Can also start a small second one for search by meaning |
 | `crates/thr-watch` | Sees when another program needs the PC, and says when the AI should make room |
 | `crates/thr-app` | The window (Tauri 2): Chat, Models and This PC |
 
@@ -26,7 +26,7 @@ Runs AI models on your own PC. It finds the models you already have, says which 
 
 The engine tests need a real engine and any small model:
 
-    THR_ENGINE=folder THR_MODEL=file.gguf cargo test -p thr-engine
+    THR_ENGINE=folder THR_MODEL=file.gguf THR_SEARCH_MODEL=embeddinggemma.gguf cargo test -p thr-engine
 
 ## How it keeps to its limits
 

@@ -4,7 +4,7 @@ mod stream;
 
 pub use stream::{Message, Piece};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{BufRead, BufReader};
@@ -17,6 +17,10 @@ use std::time::{Duration, Instant};
 
 /// How long a model may take to load. A big one from a slow disk takes minutes.
 const LOAD_LIMIT: Duration = Duration::from_secs(600);
+/// How long one whole answer to `ask` may take.
+const ASK_LIMIT: Duration = Duration::from_secs(300);
+/// The longest answer `ask` reads.
+const ASK_BYTES: u64 = 64 << 20;
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -83,9 +87,42 @@ pub struct Engine {
 impl Engine {
     /// Starts the engine and waits until the model answers. `stop` gives up early.
     pub fn start(s: &Settings, stop: &AtomicBool) -> Result<Engine, Error> {
-        let program = program(&s.engine_dir);
+        let mib = |bytes: u64| (bytes >> 20).to_string();
+        let mut args = Command::new(program(&s.engine_dir));
+        args.arg("-m")
+            .arg(&s.model)
+            .args(["-c", &s.context.to_string()])
+            .args(["--fit", "on", "--fit-target", &mib(s.leave_free)])
+            .args(["--cache-ram", &mib(s.chat_cache)])
+            .args(["--threads", &s.threads.max(1).to_string()]);
+        Engine::launch(args, stop)
+    }
+
+    /// Starts a small model that turns text into numbers, so memory can be searched by meaning.
+    /// It runs on the processor only and leaves the graphics card to the chat model. It answers
+    /// `ask("/v1/embeddings", ..)` and cannot chat. One text may be up to 2,048 tokens long.
+    pub fn start_search(
+        engine_dir: &Path,
+        model: &Path,
+        threads: usize,
+        stop: &AtomicBool,
+    ) -> Result<Engine, Error> {
+        let mut args = Command::new(program(engine_dir));
+        args.arg("-m")
+            .arg(model)
+            .args(["--embedding", "--pooling", "mean"])
+            .args(["-c", "2048", "-b", "2048", "-ub", "2048"])
+            .args(["--device", "none", "--gpu-layers", "0"])
+            .args(["--threads", &threads.max(1).to_string()]);
+        Engine::launch(args, stop)
+    }
+
+    /// Adds what every engine needs, starts it and waits until it answers.
+    fn launch(mut cmd: Command, stop: &AtomicBool) -> Result<Engine, Error> {
+        let program = Path::new(cmd.get_program());
         if !program.is_file() {
-            return Err(Error::NoEngine(s.engine_dir.clone()));
+            let dir = program.parent().unwrap_or(program);
+            return Err(Error::NoEngine(dir.to_path_buf()));
         }
         let port = TcpListener::bind(("127.0.0.1", 0))
             .and_then(|l| l.local_addr())
@@ -95,15 +132,8 @@ impl Engine {
         getrandom::fill(&mut raw).map_err(|e| Error::Engine(e.to_string()))?;
         let key: String = raw.iter().map(|b| format!("{b:02x}")).collect();
 
-        let mib = |bytes: u64| (bytes >> 20).to_string();
-        let mut cmd = Command::new(program);
-        cmd.arg("-m")
-            .arg(&s.model)
-            .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-            .args(["-c", &s.context.to_string(), "--parallel", "1"])
-            .args(["--fit", "on", "--fit-target", &mib(s.leave_free)])
-            .args(["--cache-ram", &mib(s.chat_cache)])
-            .args(["--threads", &s.threads.max(1).to_string()])
+        cmd.args(["--host", "127.0.0.1", "--port", &port.to_string()])
+            .args(["--parallel", "1"])
             .args(["--no-ui", "--offline", "--no-slots", "--log-colors", "off"])
             // In the environment, because other programs can read a command line.
             .env("LLAMA_API_KEY", &key)
@@ -210,6 +240,40 @@ impl Engine {
                 _ => "nothing".into(),
             },
         }
+    }
+
+    /// Sends one request and returns the whole answer, for work outside a chat, such as
+    /// `ask("/v1/embeddings", ..)`. The key stays in here. It waits its turn behind a running chat,
+    /// and gives up after 5 minutes.
+    pub fn ask(&self, path: &str, body: &Value) -> Result<Value, String> {
+        // Without this, a "path" such as "@elsewhere.com/" would send the key to another computer.
+        if !path.starts_with('/') {
+            return Err(format!("{path} is not a path on the engine"));
+        }
+        let gone = |e: ureq::Error| {
+            if self.running() {
+                Error::Engine(e.to_string()).to_string()
+            } else {
+                Error::Ended.to_string()
+            }
+        };
+        let mut reply = self
+            .agent
+            .post(self.url(path))
+            .header("Authorization", format!("Bearer {}", self.key))
+            .header("Content-Type", "application/json")
+            .config()
+            .timeout_global(Some(ASK_LIMIT))
+            .build()
+            .send(body.to_string())
+            .map_err(gone)?;
+        let status = reply.status();
+        let text = reply.body_mut().with_config().limit(ASK_BYTES);
+        let text = text.read_to_string().map_err(gone)?;
+        if status != 200 {
+            return Err(stream::error(&text).to_string());
+        }
+        serde_json::from_str(&text).map_err(|e| Error::Engine(e.to_string()).to_string())
     }
 
     /// Sends the whole chat and hands over the answer piece by piece. `stop` ends it early,
