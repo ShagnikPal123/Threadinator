@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "The window may call our own commands and nothing else",
+  "windows": ["main"],
+  "permissions": []
+}

@@ -1,0 +1,13 @@
+[package]
+name = "thr-app"
+description = "Threadinator's window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = "2"
+thr-check = { path = "../thr-check" }
