@@ -22,6 +22,9 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
 "`n== engine: start, chat, stop, chat too long, crash, broken file" | Tee-Object $log -Append
 $env:THR_ENGINE = $Engine
 $env:THR_MODEL = $Model
-.\engine-test.exe --nocapture --test-threads 1 2>&1 | Tee-Object $log -Append
+# The search test needs a second model, so it runs only when THR_SEARCH_MODEL names one.
+$skip = @("--skip", "a_second_small_engine")
+if ($env:THR_SEARCH_MODEL) { $skip = @() }
+.\engine-test.exe --include-ignored --nocapture --test-threads 1 @skip 2>&1 | Tee-Object $log -Append
 $left = @(Get-Process llama-server -ErrorAction SilentlyContinue).Count
 "`nEngines still running (should be the same number as before the check): $left" | Tee-Object $log -Append
