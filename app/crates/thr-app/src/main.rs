@@ -87,6 +87,10 @@ struct About {
     path: PathBuf,
     dial: Dial,
     context: u64,
+    /// Read in small steps, to save memory.
+    small_steps: bool,
+    /// How much less RAM was free after loading.
+    ram: u64,
     /// How much more graphics memory was in use after loading. None when the system does not say.
     vram: Option<u64>,
     /// Size of the file.
@@ -213,13 +217,14 @@ fn look(app: State<App>, dial: Dial, folder: Option<PathBuf>) -> Result<Report, 
         .collect();
     *lock(&app.known) = known;
     let engine = app.engine_dir();
-    Ok(report::build(
-        pc::look(),
-        dial,
-        &places,
-        found,
-        engine.as_deref(),
-    ))
+    let mut pc = pc::look();
+    // The model in memory makes way when you load another, so what it holds counts as free.
+    if let Some(l) = lock(&app.loaded).as_ref()
+        && pc.ram_free > 0
+    {
+        pc.ram_free = (pc.ram_free + l.about.ram).min(pc.ram);
+    }
+    Ok(report::build(pc, dial, &places, found, engine.as_deref()))
 }
 
 /// `typing` means a message is being written, so the chat is not at a pause.
@@ -314,15 +319,15 @@ fn load(app: State<App>, path: PathBuf, dial: Dial) -> Result<About, String> {
     let one = lock(&app.busy);
     app.unload(); // one that was coming back by itself may have slipped in
     app.stop.store(false, Ordering::Relaxed);
-    let done = load_now(&app, path, dial);
+    let done = load_now(&app, path, dial, None);
     lock(&app.watch).you_loaded(Instant::now());
     app.loading.store(false, Ordering::Relaxed);
     drop(one);
     done
 }
 
-/// The caller holds `busy`.
-fn load_now(app: &App, path: PathBuf, dial: Dial) -> Result<About, String> {
+/// The caller holds `busy`. `before` is set when a model comes back, so that its chat still fits.
+fn load_now(app: &App, path: PathBuf, dial: Dial, before: Option<&About>) -> Result<About, String> {
     let engine_dir = app
         .engine_dir()
         .ok_or("Choose the llama.cpp folder first")?;
@@ -330,9 +335,16 @@ fn load_now(app: &App, path: PathBuf, dial: Dial) -> Result<About, String> {
     let model = model.ok_or("That model is not in the list any more. Look for models again")?;
     let pc = pc::look();
     let limits = dial.limits(&pc);
-    let context = fit::context(&model.header);
-    let need = fit::engine_need(&engine_dir, &model.path, context)
-        .unwrap_or_else(|| fit::rough_need(&model.header, model.bytes));
+    let (context, small_steps, need) = match before {
+        None => {
+            let p = fit::plan_model(Some(&engine_dir), &model, dial, &pc);
+            (p.context, p.small_steps, p.need)
+        }
+        Some(b) => {
+            let need = fit::model_need(Some(&engine_dir), &model, b.context, b.small_steps);
+            (b.context, b.small_steps, need)
+        }
+    };
     // Refuse only what cannot work. "Not sure" is allowed, because loading is how to find out.
     if need.least > limits.vram.saturating_add(limits.ram) {
         return Err(format!(
@@ -342,14 +354,18 @@ fn load_now(app: &App, path: PathBuf, dial: Dial) -> Result<About, String> {
             dial.name()
         ));
     }
-    let before = used_vram();
+    let vram_before = used_vram();
+    // What is left of the RAM after the model may hold chats that are not on screen.
+    let in_ram = need.least.saturating_sub(limits.vram);
+    let spare = limits.ram.saturating_sub(in_ram);
     let engine = Engine::start(
         &thr_engine::Settings {
             engine_dir,
             model: model.path.clone(),
             context,
+            step: small_steps.then_some(fit::SMALL_STEP),
             leave_free: pc.gpu.as_ref().map_or(0, |g| g.vram) - limits.vram,
-            chat_cache: (limits.ram / 4).min(2_000_000_000),
+            chat_cache: (spare / 4).min(2_000_000_000),
             threads: dial.threads(&pc),
         },
         &app.stop,
@@ -360,7 +376,9 @@ fn load_now(app: &App, path: PathBuf, dial: Dial) -> Result<About, String> {
         path,
         dial,
         context,
-        vram: before.and_then(|b| used_vram()?.checked_sub(b)),
+        small_steps,
+        ram: pc.ram_free.saturating_sub(pc::ram_free()),
+        vram: vram_before.and_then(|b| used_vram()?.checked_sub(b)),
         bytes: model.bytes,
     };
     *lock(&app.last_used) = Some(Instant::now());
@@ -497,7 +515,7 @@ fn come_back(app: &App) {
         _ => return,
     };
     app.stop.store(false, Ordering::Relaxed);
-    let done = load_now(app, model.path, model.dial);
+    let done = load_now(app, model.path.clone(), model.dial, Some(&model));
     let still_wanted = lock(&app.away).is_some() && !app.closing.load(Ordering::Relaxed);
     if !still_wanted {
         app.unload(); // you closed the window or changed your mind while it was loading

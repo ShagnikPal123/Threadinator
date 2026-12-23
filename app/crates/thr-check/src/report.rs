@@ -1,5 +1,5 @@
 //! Everything the Models page and the command line show.
-use crate::fit::{self, Dial, Fit, Limits, Need};
+use crate::fit::{self, Dial, Fit, Limits, Need, Plan};
 use crate::models::{Kind, Model, Scan};
 use crate::pc::Pc;
 use serde::Serialize;
@@ -95,17 +95,17 @@ fn rows(models: &[Model], dial: Dial, pc: &Pc, engine: Option<&Path>) -> Vec<Row
 }
 
 fn row(m: &Model, dial: Dial, pc: &Pc, engine: Option<&Path>) -> Row {
-    let need = m.runnable().then(|| {
-        engine
-            .and_then(|e| fit::engine_need(e, &m.path, fit::context(&m.header)))
-            .unwrap_or_else(|| fit::rough_need(&m.header, m.bytes))
-    });
-    let (label, why) = match &need {
-        Some(n) => words(n, m.kind == Kind::Moe, dial, pc),
+    let plan = m.runnable().then(|| fit::plan_model(engine, m, dial, pc));
+    let (label, why) = match &plan {
+        Some(p) => words(p, m, dial, pc),
         None => match &m.kind {
             Kind::Projector | Kind::Drafter => {
                 ("Add-on".into(), "Works with a bigger model".into())
             }
+            Kind::Search => (
+                "Search helper".into(),
+                "Finds texts by meaning. Cannot chat".into(),
+            ),
             Kind::NotRunnable(why) => ("Cannot run".into(), why.clone()),
             _ => ("Cannot run".into(), m.what()),
         },
@@ -119,20 +119,21 @@ fn row(m: &Model, dial: Dial, pc: &Pc, engine: Option<&Path>) -> Row {
         bits: m.bits_per_weight(),
         context: m.header.context,
         tools: m.header.template_mentions_tools,
-        need,
+        need: plan.map(|p| p.need),
         label,
         why,
     }
 }
 
-fn words(need: &Need, moe: bool, dial: Dial, pc: &Pc) -> (String, String) {
+fn words(plan: &Plan, m: &Model, dial: Dial, pc: &Pc) -> (String, String) {
+    let (need, moe) = (&plan.need, m.kind == Kind::Moe);
     let l = dial.limits(pc);
     let size = match need.most {
         Some(m) if m == need.least => format!("about {}", gb(m)),
         Some(m) => format!("{} to {}", gb(need.least), gb(m)),
         None => format!("at least {}", gb(need.least)),
     };
-    let (label, mut why) = match fit::fit(need, moe, dial, pc) {
+    let (label, mut why) = match plan.fit {
         Fit::Fits => (
             "Fits".to_string(),
             format!("Needs {size} of {}", gb(l.vram)),
@@ -158,7 +159,7 @@ fn words(need: &Need, moe: bool, dial: Dial, pc: &Pc) -> (String, String) {
             format!(
                 "Needs {size}. Works at {}{}",
                 d.name(),
-                if need.most.is_some_and(|m| m <= d.limits(pc).vram) {
+                if pc.gpu.is_none() || need.most.is_some_and(|m| m <= d.limits(pc).vram) {
                     ""
                 } else {
                     ", with part of it in RAM"
@@ -167,16 +168,30 @@ fn words(need: &Need, moe: bool, dial: Dial, pc: &Pc) -> (String, String) {
         ),
         Fit::TooBig => (
             "Too big".into(),
-            format!("Needs {size}, more than this PC can give"),
+            if need.least > pc.ram.saturating_add(l.vram) {
+                format!("Needs {size}, more than this PC has")
+            } else {
+                format!("Needs {size}, more than is free now. Close other programs first")
+            },
         ),
         Fit::NotSure => (
             "Not sure".into(),
             format!(
                 "Needs {size}, and the limit is {}. The first load will tell",
-                gb(l.vram)
+                gb(if pc.gpu.is_none() { l.ram } else { l.vram })
             ),
         ),
     };
+    let longest = match m.header.context {
+        0 => fit::CONTEXT,
+        c => c.min(fit::CONTEXT),
+    };
+    if plan.context < longest {
+        why += &format!(
+            ". To fit, a chat holds {} tokens instead of {longest}",
+            plan.context
+        );
+    }
     // Windows does not fail when the card is full, it gets slow, so say it before loading.
     if label == "Fits"
         && let Some((vram, used)) = pc.gpu.as_ref().and_then(|g| Some((g.vram, g.used?)))

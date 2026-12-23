@@ -1,6 +1,7 @@
 //! Will this model fit at this dial setting? Every size here is predicted, never measured.
 //! 1 GB is 1,000,000,000 bytes.
 use crate::gguf::Header;
+use crate::models::{Kind, Model};
 use crate::pc::Pc;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -12,8 +13,21 @@ use std::time::{Duration, Instant};
 const GB: u64 = 1_000_000_000;
 /// Room for the engine's scratch work, from APP_DESIGN.md.
 const WORK_ROOM: u64 = GB / 2;
-/// Coding needs a long context. Shorter only if the model cannot do more.
+/// RAM the engine takes on top of the sizes it reports. Measured with real memory limits on Linux:
+/// with 0 to 80 MiB extra some models slowed down up to 20 times, with 120 none of the four did.
+pub const ENGINE_ROOM: u64 = 150 << 20;
+/// Coding needs a long context. Shorter only if the model cannot do more or the PC has no room.
 pub const CONTEXT: u64 = 32_768;
+/// What to try, best first: the length of the chat, and whether it is read in small steps. Small
+/// steps save about 0.4 GB. On a processor they cost no speed we could measure.
+const TRIES: [(u64, bool); 4] = [
+    (CONTEXT, false),
+    (CONTEXT, true),
+    (16_384, true),
+    (8_192, true),
+];
+/// Tokens read at once in small steps. The engine's own number is 512.
+pub const SMALL_STEP: u64 = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -38,9 +52,14 @@ impl Dial {
     pub fn threads(self, pc: &Pc) -> usize {
         [2, 4, 6, 8, 8][self as usize].min(pc.cores.max(1))
     }
-    /// The starting dial table. The RAM part always leaves 4 GB for everything else.
+    /// The starting dial table. The RAM part is a share of what is free right now, up to a fixed
+    /// amount, so it already leaves the memory that other programs use.
     pub fn limits(self, pc: &Pc) -> Limits {
         let vram = pc.gpu.as_ref().map_or(0, |g| g.vram);
+        let ram = match pc.ram_free {
+            0 => pc.ram.saturating_sub(4 * GB), // the system would not say
+            free => free.saturating_sub(ENGINE_ROOM) / 100 * [35, 60, 80, 90, 100][self as usize],
+        };
         Limits {
             vram: match self {
                 Dial::Low => vram / 100 * 35,
@@ -49,7 +68,7 @@ impl Dial {
                 Dial::Xhigh => vram / 100 * 90,
                 Dial::Max => vram.saturating_sub(1 << 30),
             },
-            ram: ([6, 10, 16, 20, 24][self as usize] * GB).min(pc.ram.saturating_sub(4 * GB)),
+            ram: ([6, 10, 16, 20, 24][self as usize] * GB).min(ram),
         }
     }
 }
@@ -68,17 +87,9 @@ pub struct Need {
     pub from_engine: bool,
 }
 
-pub fn context(h: &Header) -> u64 {
-    if h.context == 0 {
-        CONTEXT
-    } else {
-        h.context.min(CONTEXT)
-    }
-}
-
 /// From the file header alone. A range, because some models keep only a short window of the chat
 /// in some layers, and the header does not always say in which.
-pub fn rough_need(h: &Header, bytes: u64) -> Need {
+pub fn rough_need(h: &Header, bytes: u64, context: u64) -> Need {
     let base = bytes.saturating_add(WORK_ROOM);
     let per_token = |ctx: u64| {
         let kv = if h.heads_kv == 0 { h.heads } else { h.heads_kv };
@@ -90,10 +101,11 @@ pub fn rough_need(h: &Header, bytes: u64) -> Need {
             .into_iter()
             .fold(1u64, u64::saturating_mul)
     };
-    let full = per_token(context(h));
+    let full = per_token(context);
     let least = match h.window {
+        _ if h.mixed => 0,
         0 => full,
-        w => per_token(w.min(context(h))),
+        w => per_token(w.min(context)),
     };
     Need {
         least: base.saturating_add(least),
@@ -104,28 +116,34 @@ pub fn rough_need(h: &Header, bytes: u64) -> Need {
 
 /// Asks llama.cpp's own `llama-fit-params`, which works the sizes out without loading the weights.
 /// Remembers the answer until the app closes, because turning the dial does not change it.
-pub fn engine_need(engine_dir: &Path, model: &Path, ctx: u64) -> Option<Need> {
-    type Asked = (PathBuf, PathBuf, u64, u64);
+pub fn engine_need(engine_dir: &Path, model: &Path, ctx: u64, small_steps: bool) -> Option<Need> {
+    type Asked = (PathBuf, PathBuf, u64, u64, bool);
     static KNOWN: Mutex<BTreeMap<Asked, Option<Need>>> = Mutex::new(BTreeMap::new());
     let bytes = std::fs::metadata(model).map_or(0, |m| m.len());
-    let asked = (engine_dir.into(), model.into(), bytes, ctx);
+    let asked = (engine_dir.into(), model.into(), bytes, ctx, small_steps);
     if let Some(n) = KNOWN.lock().unwrap().get(&asked) {
         return *n;
     }
-    let need = ask_engine(engine_dir, model, ctx);
+    let need = ask_engine(engine_dir, model, ctx, small_steps);
     KNOWN.lock().unwrap().insert(asked, need);
     need
 }
 
-fn ask_engine(engine_dir: &Path, model: &Path, ctx: u64) -> Option<Need> {
+fn ask_engine(engine_dir: &Path, model: &Path, ctx: u64, small_steps: bool) -> Option<Need> {
     let tool = engine_dir.join(format!("llama-fit-params{}", std::env::consts::EXE_SUFFIX));
     let mut cmd = Command::new(tool);
     cmd.arg("-m")
         .arg(model)
         .args(["-c", &ctx.to_string(), "-ngl", "999", "--fit-print", "on"])
+        // On a processor the engine copies 4-bit parts into its own memory, and the sizes leave
+        // that copy out. This counts them where they are. Only here: loading like this is slower.
+        .arg("--no-repack")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if small_steps {
+        cmd.args(["-ub", &SMALL_STEP.to_string()]);
+    }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // no console window
     let mut child = cmd.spawn().ok()?;
@@ -176,6 +194,65 @@ pub fn parse_engine(text: &str) -> Option<Need> {
     })
 }
 
+/// How a model will be loaded.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Plan {
+    pub context: u64,
+    pub small_steps: bool,
+    pub need: Need,
+    pub fit: Fit,
+}
+
+/// Tries to save memory before it says no. `need` gives the size for a chat length, with or without
+/// small steps. `most` is the longest chat the model can hold, 0 when it does not say.
+pub fn plan(most: u64, moe: bool, dial: Dial, pc: &Pc, need: impl Fn(u64, bool) -> Need) -> Plan {
+    let mut plans = Vec::new();
+    for (context, small_steps) in TRIES {
+        let context = if most == 0 {
+            context
+        } else {
+            context.min(most)
+        };
+        let need = need(context, small_steps);
+        let fit = fit(&need, moe, dial, pc);
+        let l = dial.limits(pc);
+        let here = need.least <= l.vram.saturating_add(l.ram);
+        plans.push(Plan {
+            context,
+            small_steps,
+            need,
+            fit,
+        });
+        if here {
+            return plans.pop().expect("just added");
+        }
+    }
+    // Not at this setting. The cheapest way may work at a higher one.
+    let last = plans.pop().expect("four tries");
+    match last.fit {
+        Fit::NeedsHigher(_) => last,
+        _ => plans.swap_remove(0),
+    }
+}
+
+/// The size of one model file: from the engine, or roughly from the header without it.
+pub fn model_need(engine: Option<&Path>, m: &Model, context: u64, small_steps: bool) -> Need {
+    engine
+        .and_then(|e| engine_need(e, &m.path, context, small_steps))
+        .unwrap_or_else(|| rough_need(&m.header, m.bytes, context))
+}
+
+/// The plan for one model file.
+pub fn plan_model(engine: Option<&Path>, m: &Model, dial: Dial, pc: &Pc) -> Plan {
+    plan(
+        m.header.context,
+        m.kind == Kind::Moe,
+        dial,
+        pc,
+        |c, small| model_need(engine, m, c, small),
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum Fit {
     Fits,
@@ -208,6 +285,10 @@ pub fn fit(need: &Need, moe: bool, dial: Dial, pc: &Pc) -> Fit {
     }
     if with_ram(dial) {
         return Fit::FitsWithRam;
+    }
+    let l = dial.limits(pc);
+    if need.least <= l.vram.saturating_add(l.ram) {
+        return Fit::NotSure;
     }
     if let Some(d) = above().find(|d| with_ram(*d)) {
         return Fit::NeedsHigher(d);

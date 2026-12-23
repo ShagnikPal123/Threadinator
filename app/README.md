@@ -7,7 +7,7 @@ Runs AI models on your own PC. It finds the models you already have, says which 
 | Folder | What it is |
 |---|---|
 | `crates/thr-check` | First checks: what the PC has, which models are on it, which of them fit |
-| `crates/thr-engine` | Starts one llama.cpp server per model and streams the answers |
+| `crates/thr-engine` | Starts one llama.cpp server per model and streams the answers. Can also start a small second one for search by meaning |
 | `crates/thr-watch` | Sees when another program needs the PC, and says when the AI should make room |
 | `crates/thr-app` | The window (Tauri 2): Chat, Models and This PC |
 
@@ -24,14 +24,17 @@ Runs AI models on your own PC. It finds the models you already have, says which 
     cargo test
     cargo build --release --workspace
 
-The engine tests need a real engine and any small model:
+The engine tests show as "ignored" there, because they need a real engine and small models:
 
-    THR_ENGINE=folder THR_MODEL=file.gguf cargo test -p thr-engine
+    THR_ENGINE=folder THR_MODEL=file.gguf THR_SEARCH_MODEL=embeddinggemma.gguf cargo test -p thr-engine -- --include-ignored
 
 ## How it keeps to its limits
 
 - The engine listens on 127.0.0.1 only, on a free port, with a new key at each start. The key is passed in the environment, not on the command line.
 - The dial decides how much graphics memory stays free. The engine puts the rest of the model in RAM.
+- The dial also limits RAM: a share of what is free right now, up to a fixed amount. What other programs use is never counted as free.
+- If a model does not fit, the app first reads in smaller steps (saves about 0.4 GB) and then halves the chat length, down to 8,192 tokens. The label says so.
+- Sizes come from llama.cpp, plus 0.15 GB that the engine needs for itself. Tested with real memory limits on Linux with four small models: exactly at the reported size, one wrote 0.6 instead of 12 tokens/s; with 0.12 GB more, all four ran at full speed.
 - Unloading, closing the window or stopping a load ends the engine, so its memory comes back.
 - Chats are kept in memory only and are gone when the window closes. The two folders and the programs you choose are saved in the app's settings file.
 - Model names, file names and answers are always shown as plain text, never run as part of the page.

@@ -190,6 +190,21 @@ fn real_glimmer_file_names_are_understood() {
 }
 
 #[test]
+fn a_search_model_is_not_offered_for_chat() {
+    let d = dir("search");
+    let mut b = model(&[
+        kv_text("general.architecture", "gemma-embedding"),
+        kv_num("gemma-embedding.pooling_type", 1),
+    ]);
+    b.extend([0; 126]);
+    fs::write(d.join("embeddinggemma.gguf"), b).unwrap();
+    let s = look(&d);
+    assert_eq!(s.models[0].kind, Kind::Search);
+    assert!(!s.models[0].runnable());
+    let _ = fs::remove_dir_all(d);
+}
+
+#[test]
 fn a_path_llama_cpp_would_cut_short_is_left_out_and_reported() {
     let d = dir("sharp").join("C#");
     fs::create_dir_all(&d).unwrap();
