@@ -3025,6 +3025,7 @@ dependencies = [
  "tauri-build",
  "thr-check",
  "thr-engine",
+ "thr-watch",
 ]
 
 [[package]]
@@ -3034,6 +3035,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo",
+ "windows",
 ]
 
 [[package]]
@@ -3045,6 +3047,17 @@ dependencies = [
  "serde_json",
  "ureq",
  "win32job",
+]
+
+[[package]]
+name = "thr-watch"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "thr-check",
+ "windows",
 ]
 
 [[package]]

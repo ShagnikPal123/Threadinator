@@ -32,7 +32,7 @@
       <label for="model">Model</label>
       <div class="line">
         <select id="model"></select>
-        <button class="main" id="load">Load</button>
+        <button class="main" id="load" disabled>Load</button>
       </div>
       <p id="why" class="small"></p>
     </form>
@@ -42,6 +42,13 @@
       <button id="reload" hidden>Load again at this setting</button>
       <button id="unload">Unload</button>
     </div>
+
+    <div id="away" class="band" role="status" hidden>
+      <p id="away-why"></p>
+      <button id="back">Load it now</button>
+      <button id="never">Never for this program</button>
+    </div>
+    <p id="note" class="small" role="status"></p>
 
     <div id="log" role="log" aria-label="Conversation"></div>
     <p id="trouble" role="alert"></p>
@@ -72,6 +79,11 @@
   <section id="pc" hidden>
     <h1>This PC</h1>
     <dl id="facts"></dl>
+    <h2>Making room for other programs</h2>
+    <label class="check"><input type="checkbox" id="make-room"> Unload the model when a heavy program needs the room</label>
+    <p class="small">What counts is how hard a program works and how important its description sounds. Being a game is not a reason. The model comes back when things are quiet.</p>
+    <p id="none" class="small">Programs show up here while a model is loaded.</p>
+    <ul id="programs"></ul>
     <h2>Where it looks for models</h2>
     <dl id="places"></dl>
   </section>
@@ -86,5 +98,6 @@
 </aside>
 <script src="app.js"></script>
 <script src="chat.js"></script>
+<script src="room.js"></script>
 </body>
 </html>

@@ -68,3 +68,9 @@ textarea { width: 100%; padding: 10px 12px; resize: none; display: block; margin
   #chat { height: calc(100vh - 210px); min-height: 420px; }
   #dial { display: flex; flex-wrap: wrap; }
 }
+/* Making room for other programs */
+.band { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding: 12px 14px; border: 1.5px solid var(--thread); border-radius: 8px; background: var(--cream); }
+.band p { flex: 1 1 320px; }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.check input { flex: none; min-height: 0; width: 18px; height: 18px; accent-color: var(--thread); }
+#programs li { display: grid; grid-template-columns: 1fr 200px; align-items: center; gap: 4px 20px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

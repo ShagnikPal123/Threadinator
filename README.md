@@ -8,7 +8,7 @@ A Rust app on llama.cpp that aims to run local AI models on less hardware. It me
 
 | Part | State |
 |---|---|
-| `app/` | Reads what a PC has, finds the AI models already on it, says which ones fit, and chats with them through llama.cpp. Tested on Linux without a graphics card. Not confirmed on real Windows or any graphics card yet. |
+| `app/` | Reads what a PC has, finds the AI models already on it, says which ones fit, chats with them through llama.cpp, and makes room when a heavy, important program needs the PC. Tested on Linux without a graphics card. Not confirmed on real Windows or any graphics card yet. |
 | `bench/` | A test kit for Windows: PC check, writing speed, drafting settings and coding score. |
 | `experiments/` | Small tests of single ideas. Each folder with a README has its result, limits and commands. |
 | `design/spikes/` | A small throwaway test made while designing the app. |

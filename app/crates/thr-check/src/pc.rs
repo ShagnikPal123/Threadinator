@@ -42,7 +42,10 @@ pub fn look() -> Pc {
     gpus.sort_by_key(|g| std::cmp::Reverse(g.vram));
     // Chips built into the processor report little or no memory of their own.
     let best = gpus.first().is_some_and(|g| g.vram >= 2_000_000_000);
-    let gpu = best.then(|| gpus.remove(0));
+    let mut gpu = best.then(|| gpus.remove(0));
+    if let Some(g) = &mut gpu {
+        g.used = used(g.used);
+    }
     Pc {
         cpu: sys
             .as_ref()
@@ -54,4 +57,14 @@ pub fn look() -> Pc {
         gpu,
         other_gpus: gpus.into_iter().map(|g| g.name).collect(),
     }
+}
+
+/// On Windows `sysinfo` counts only our own program, so ask the counter for all programs.
+#[cfg(windows)]
+fn used(_ours: Option<u64>) -> Option<u64> {
+    crate::counters::Counters::open()?.sample()?.used
+}
+#[cfg(not(windows))]
+fn used(all: Option<u64>) -> Option<u64> {
+    all
 }
