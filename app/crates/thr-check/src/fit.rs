@@ -3,8 +3,10 @@
 use crate::gguf::Header;
 use crate::pc::Pc;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const GB: u64 = 1_000_000_000;
@@ -31,6 +33,10 @@ impl Dial {
     }
     pub fn parse(s: &str) -> Option<Dial> {
         Dial::ALL.into_iter().find(|d| d.name() == s)
+    }
+    /// Processor threads, from the same table, but never more than the PC has cores.
+    pub fn threads(self, pc: &Pc) -> usize {
+        [2, 4, 6, 8, 8][self as usize].min(pc.cores.max(1))
     }
     /// The starting dial table. The RAM part always leaves 4 GB for everything else.
     pub fn limits(self, pc: &Pc) -> Limits {
@@ -97,7 +103,21 @@ pub fn rough_need(h: &Header, bytes: u64) -> Need {
 }
 
 /// Asks llama.cpp's own `llama-fit-params`, which works the sizes out without loading the weights.
+/// Remembers the answer until the app closes, because turning the dial does not change it.
 pub fn engine_need(engine_dir: &Path, model: &Path, ctx: u64) -> Option<Need> {
+    type Asked = (PathBuf, PathBuf, u64, u64);
+    static KNOWN: Mutex<BTreeMap<Asked, Option<Need>>> = Mutex::new(BTreeMap::new());
+    let bytes = std::fs::metadata(model).map_or(0, |m| m.len());
+    let asked = (engine_dir.into(), model.into(), bytes, ctx);
+    if let Some(n) = KNOWN.lock().unwrap().get(&asked) {
+        return *n;
+    }
+    let need = ask_engine(engine_dir, model, ctx);
+    KNOWN.lock().unwrap().insert(asked, need);
+    need
+}
+
+fn ask_engine(engine_dir: &Path, model: &Path, ctx: u64) -> Option<Need> {
     let tool = engine_dir.join(format!("llama-fit-params{}", std::env::consts::EXE_SUFFIX));
     let mut cmd = Command::new(tool);
     cmd.arg("-m")

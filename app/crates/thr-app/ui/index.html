@@ -7,11 +7,55 @@
 <body>
 <nav aria-label="Pages">
   <p class="brand">Threadinator</p>
-  <button data-page="models" aria-current="page">Models</button>
+  <button data-page="chat" aria-current="page">Chat</button>
+  <button data-page="models">Models</button>
   <button data-page="pc">This PC</button>
 </nav>
 <main>
-  <section id="models">
+  <section id="chat">
+    <header>
+      <h1>Chat</h1>
+      <button id="new" hidden>New chat</button>
+    </header>
+
+    <form id="engine" hidden>
+      <h2>First, show me the engine</h2>
+      <p>Threadinator runs models with llama.cpp. Choose the folder that has <code>llama-server</code> in it.</p>
+      <label for="engine-folder">llama.cpp folder</label>
+      <div class="line">
+        <input id="engine-folder" placeholder="For example D:\llama.cpp" autocomplete="off" spellcheck="false">
+        <button class="main">Use this folder</button>
+      </div>
+    </form>
+
+    <form id="pick" hidden>
+      <label for="model">Model</label>
+      <div class="line">
+        <select id="model"></select>
+        <button class="main" id="load">Load</button>
+      </div>
+      <p id="why" class="small"></p>
+    </form>
+
+    <div id="now" class="line" hidden>
+      <p id="loaded"></p>
+      <button id="reload" hidden>Load again at this setting</button>
+      <button id="unload">Unload</button>
+    </div>
+
+    <div id="log" role="log" aria-label="Conversation"></div>
+    <p id="trouble" role="alert"></p>
+    <p id="state" class="small" role="status"></p>
+    <form id="write" hidden>
+      <label for="text">Message</label>
+      <textarea id="text" rows="3" placeholder="Ask, or paste some code"></textarea>
+      <div class="line">
+        <p class="small">Enter sends, Shift and Enter starts a new line. This chat is not saved: it is gone when you close the window.</p>
+        <button class="main" id="send">Send</button>
+      </div>
+    </form>
+  </section>
+  <section id="models" hidden>
     <h1>Models on this PC</h1>
     <p id="summary" role="status">Looking for models...</p>
     <form id="add">
@@ -38,8 +82,9 @@
     <div id="dial"></div>
   </fieldset>
   <p id="limits"></p>
-  <p class="note">Sizes are predicted. Nothing is loaded, moved or changed.</p>
+  <p class="note">Sizes are predicted until a model is loaded. Your model files are never moved or changed.</p>
 </aside>
 <script src="app.js"></script>
+<script src="chat.js"></script>
 </body>
 </html>

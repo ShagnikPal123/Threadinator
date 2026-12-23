@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*"]
-default-members = ["crates/thr-check"]
+default-members = ["crates/thr-check", "crates/thr-engine"]
 resolver = "3"
 
 [workspace.package]

@@ -37,6 +37,17 @@ fn ram_limit_leaves_room_on_a_small_pc() {
 }
 
 #[test]
+fn threads_never_pass_the_core_count() {
+    let mut p = pc(16, 32);
+    p.cores = 8;
+    assert_eq!(Dial::ALL.map(|d| d.threads(&p)), [2, 4, 6, 8, 8]);
+    p.cores = 4;
+    assert_eq!(Dial::Max.threads(&p), 4);
+    p.cores = 0; // the system would not say
+    assert_eq!(Dial::Max.threads(&p), 1);
+}
+
+#[test]
 fn labels_on_the_main_pc() {
     let p = pc(16, 32);
     let label = |gb, moe, dial| fit(&need(gb), moe, dial, &p);
