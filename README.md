@@ -2,13 +2,13 @@
 
 A Rust app on llama.cpp that aims to run local AI models on less hardware. It measures your PC, tunes GPU and RAM use with one dial, and tests smaller model files for answer quality.
 
-**Status: early research.** There is no chat yet and no speed claim. Every number in this repo is labelled measured or predicted, and failed ideas are kept with their results.
+**Status: early research.** There is a first chat window, tested on Linux only, and no speed claim. Every number in this repo is labelled measured or predicted, and failed ideas are kept with their results.
 
 ## What works today
 
 | Part | State |
 |---|---|
-| `app/` | Reads what a PC has, finds the AI models already on it, and says which ones fit. Tests pass on Linux. Not confirmed on a real Windows graphics card yet. |
+| `app/` | Reads what a PC has, finds the AI models already on it, says which ones fit, and chats with them through llama.cpp. Tested on Linux without a graphics card. Not confirmed on real Windows or any graphics card yet. |
 | `bench/` | A test kit for Windows: PC check, writing speed, drafting settings and coding score. |
 | `experiments/` | Small tests of single ideas. Each folder with a README has its result, limits and commands. |
 | `design/spikes/` | A small throwaway test made while designing the app. |
@@ -21,7 +21,7 @@ cargo test -p thr-check
 cargo run --release -p thr-check
 ```
 
-It only reads. Nothing is loaded, moved, changed or sent anywhere. To test a model on Windows, see [bench/README.md](bench/README.md).
+This check only reads. Nothing is loaded, moved, changed or sent anywhere. For the chat window, see [app/README.md](app/README.md). To test a model on Windows, see [bench/README.md](bench/README.md).
 
 ## Experiments
 

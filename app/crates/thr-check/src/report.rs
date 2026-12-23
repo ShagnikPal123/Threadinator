@@ -60,11 +60,7 @@ pub fn build(
 ) -> Report {
     Report {
         limits: dial.limits(&pc),
-        models: scan
-            .models
-            .iter()
-            .map(|m| row(m, dial, &pc, engine))
-            .collect(),
+        models: rows(&scan.models, dial, &pc, engine),
         skipped: scan
             .skipped
             .into_iter()
@@ -81,6 +77,21 @@ pub fn build(
         pc,
         dial,
     }
+}
+
+/// Four at a time, because the engine may need a second for each big file.
+fn rows(models: &[Model], dial: Dial, pc: &Pc, engine: Option<&Path>) -> Vec<Row> {
+    let mut out = Vec::new();
+    for four in models.chunks(4) {
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = four
+                .iter()
+                .map(|m| s.spawn(move || row(m, dial, pc, engine)))
+                .collect();
+            out.extend(jobs.into_iter().map(|j| j.join().expect("row")));
+        });
+    }
+    out
 }
 
 fn row(m: &Model, dial: Dial, pc: &Pc, engine: Option<&Path>) -> Row {

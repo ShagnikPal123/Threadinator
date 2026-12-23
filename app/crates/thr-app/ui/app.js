@@ -4,8 +4,12 @@ const el = (tag, text, cls) => Object.assign(document.createElement(tag), { text
 const gb = (n) => n > 0 && n < 1e8 ? Math.max(1, Math.round(n / 1e6)) + " MB" : (n / 1e9).toFixed(1) + " GB";
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+const call = (name, args) => window.__TAURI__.core.invoke(name, args);
+const dial = () => document.querySelector("[name=dial]:checked").value;
+
 let folder = null;
 let asked = 0;
+let report = null; // the last answer from "look", also used by the chat page
 
 for (const d of ["low", "medium", "high", "xhigh", "max"]) {
   const label = el("label", "");
@@ -36,8 +40,7 @@ async function look() {
   $("summary").textContent = "Looking for models...";
   $("problem").textContent = "";
   try {
-    const dial = document.querySelector("[name=dial]:checked").value;
-    const r = await window.__TAURI__.core.invoke("look", { dial, folder });
+    const r = await call("look", { dial: dial(), folder });
     if (mine === asked) show(r);
   } catch (e) {
     if (mine !== asked) return;
@@ -47,6 +50,8 @@ async function look() {
 }
 
 function show(r) {
+  report = r;
+  offerModels();
   const apps = [...new Set(r.models.map((m) => m.from))];
   $("summary").textContent = r.models.length
     ? `Found ${plural(r.models.length, "file")} in ${new Intl.ListFormat("en").format(apps)}.`
@@ -85,5 +90,3 @@ function show(r) {
 function facts(dl, rows) {
   dl.replaceChildren(...rows.flatMap(([k, v]) => [el("dt", k), el("dd", v)]));
 }
-
-look();
